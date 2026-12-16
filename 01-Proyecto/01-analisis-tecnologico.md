@@ -16,9 +16,9 @@ El código base entregado para la aplicación responde a un prototipo monolític
 - **Objetivo General:** Diseñar, desplegar, automatizar y documentar una arquitectura web distribuida y de alta disponibilidad para la red social **Extagram** del **Institut Tecnològic de Barcelona (ITB)** sobre **Proxmox VE** y **Docker**, garantizando el balanceo de carga, la segregación de servicios y la resiliencia de los datos.
 - **Objetivos Específicos:**
   - Configurar una red segmentada en el hipervisor `pvexx` (`vmbr1` · `10.10.10.0/24` para servicios internos y `vmbr2` · `192.168.2.0/24` para estaciones cliente del instituto) con enrutamiento persistente y resolución local para los subdominios institucionales `extagram.itb`, `static.extagram.itb`, `storage.extagram.itb` y `db.extagram.itb`.
-  - Validar la lógica funcional, el esquema relacional y los controles de seguridad en un **entorno de pruebas monolítico** (`CT 101`) previo a la migración a contenedores distribuidos.
-  - Segregar la arquitectura definitiva en **siete nodos contenedorizados independientes (`S1`–`S7`)**: proxy inverso y balanceador (`S1`), nodos redundantes de renderizado PHP (`S2` y `S3`), nodo especializado de procesamiento de subidas (`S4`), servidores dedicados de contenido estático (`S5` y `S6`) y motor de base de datos (`S7`).
-  - Establecer un flujo de trabajo reproducible basado en **Git** y **GitHub** autenticado mediante claves criptográficas `ed25519`, manteniendo las credenciales fuera del repositorio mediante `.gitignore`.
+  - Validar la lógica funcional, el esquema relacional y los controles de seguridad en un **entorno de pruebas monolítico** (`CT 101`) previo a la migración hacia contenedores distribuidos.
+  - Desplegar la **arquitectura definitiva distribuida en siete nodos contenedorizados (`S1`–`S7`)**: proxy inverso y balanceador de carga (`S1`), nodos redundantes de renderizado dinámico (`S2` y `S3`), nodo especializado de procesamiento de subidas (`S4`), servidores dedicados de contenido estático (`S5` y `S6`) y motor de base de datos con respaldo binario (`S7`).
+  - Estructurar la documentación técnica y el código fuente en GitHub asegurando el aislamiento de credenciales mediante reglas `.gitignore`.
 
 ### 1.3. Público Objetivo y Perfiles de Operación
 - **Alumnado del Institut Tecnològic de Barcelona (Usuarios Finales):** Estudiantes del centro público que acceden desde los puestos de las aulas o equipos conectados a la red local a `http://extagram.itb` para redactar publicaciones, compartir imágenes (`JPEG`, `PNG`, `GIF`, `WEBP`) y visualizar el muro cronológico de forma transparente ante el balanceo interno o la conmutación de almacenamiento.
@@ -63,32 +63,64 @@ La adopción de **Proxmox VE (`pvexx`)** permite desplegar el nodo huésped `CT 
 
 ### 2.4. Motor de Base de Datos y Estrategia de Persistencia Dual
 
-- **MariaDB / MySQL frente a PostgreSQL / Almacenamiento exclusivo en sistema de archivos:**
+- **MySQL / MariaDB frente a PostgreSQL / Almacenamiento exclusivo en sistema de archivos:**
   - **Compatibilidad y Codificación:** Garantiza integración nativa con la extensión `mysqli` de PHP mediante sentencias preparadas y soporta `utf8mb4` de extremo a extremo para almacenar textos y emojis publicados por los estudiantes sin corrupción de caracteres.
-  - **Resiliencia mediante `LONGBLOB`:** Frente a los sistemas que almacenan únicamente la ruta del fichero en disco (expuestos a pérdida de imágenes si falla el volumen de almacenamiento), el esquema de `extagram_db.posts` combina la ruta física (`photourl`) con el almacenamiento del flujo binario íntegro (`image_blob` de tipo `LONGBLOB`, hasta 4 GiB) y su tipo MIME (`mime_type`). De este modo, ante una caída del nodo de almacenamiento `S5`, la aplicación puede servir las imágenes directamente desde la base de datos `S7`.
+  - **Resiliencia mediante `LONGBLOB`:** Frente a los sistemas que almacenan únicamente la ruta del fichero en disco (expuestos a pérdida de imágenes si falla el volumen de almacenamiento), el esquema de `extagram_db.posts` combina la ruta física (`photourl`) con el almacenamiento del flujo binario íntegro (`image_blob` de tipo `LONGBLOB`, hasta 4 GiB) y su tipo MIME (`mime_type`). De este modo, ante una caída del nodo de almacenamiento `S5` o del volumen `/uploads`, la aplicación puede cargar las imágenes directamente como *blobs* desde la base de datos `S7`.
 
 ---
 
-### 2.5. Control de Versiones y Gestión de Proyecto
+## 3. Evolución de la Arquitectura y Requisitos de Seguridad
 
-- **Git + GitHub (autenticación SSH `ed25519`):** Proporciona trazabilidad atómica de cada cambio en la infraestructura como código (`docker-compose.yml`, configuraciones Nginx, scripts PHP) y en la documentación técnica Markdown, utilizando claves asimétricas `ed25519` (*Deploy Keys*) y reglas `.gitignore` para impedir la filtración de credenciales (`config/db.php`).
-- **ProofHub:** Centraliza la planificación iterativa por tareas y el registro cronológico de evidencias técnicas de inicio y cierre de jornada.
+### 3.1. Fase 1 · Entorno de Pruebas Monolítico (`CT 101`)
+Como paso previo al despliegue distribuido, se implementa un banco de validación en un único contenedor LXC (`CT 101` · `10.10.10.10`) ejecutando Nginx, PHP 8.3-FPM y MariaDB de forma nativa. Aunque todos los componentes residen en el mismo nodo, Nginx segrega el tráfico en tres *Virtual Hosts* (`extagram.itb`, `static.extagram.itb` y `storage.extagram.itb`) y MariaDB implementa ya el esquema híbrido con `LONGBLOB`, permitiendo certificar la funcionalidad y la seguridad antes de contenedorizar.
+
+### 3.2. Fase 2 · Arquitectura Definitiva Objetivo (Topología Distribuida `S1`–`S7`)
+La estructura final de producción segrega cada componente de la aplicación en **siete contenedores Docker independientes (`S1`–`S7`)** respaldados por dos volúmenes persistentes (`uploads/` y `dbdata/`):
+
+```mermaid
+flowchart TD
+    Browser["Browser"] --> S1
+
+    subgraph Infraestructura_Definitiva ["Arquitectura Distribuida Objetivo · Extagram (S1–S7)"]
+        S1["<b>S1</b><br/>nginx:alpine<br/>Load Balancer / Proxy Inverso"]
+
+        S1 --> S2["<b>S2</b><br/>php:fpm<br/>extagram.php"]
+        S1 --> S3["<b>S3</b><br/>php:fpm<br/>extagram.php"]
+        S1 --> S4["<b>S4</b><br/>php:fpm<br/>upload.php"]
+        S1 --> S5["<b>S5</b><br/>nginx:alpine<br/>images server"]
+        S1 --> S6["<b>S6</b><br/>nginx:alpine<br/>static server"]
+
+        S2 --> S7["<b>S7</b><br/>mysql<br/>database"]
+        S3 --> S7
+        S4 --> S7
+
+        S7 -.- dbdata[("dbdata/")]
+        S4 -.- uploads[("uploads/")]
+        S5 -.- uploads
+    end
+```
+
+#### Especificación funcional de los nodos de la arquitectura definitiva:
+- **`S1` (`nginx:alpine` · Proxy Inverso y Balanceador de Carga):** Contiene un servidor NGINX utilizado como proxy inverso que recibe todas las peticiones procedentes del navegador cliente. Para las peticiones dirigidas al script `extagram.php`, realiza un balanceo de carga HTTP entre los contenedores `S2` y `S3`, enrutando además las subidas hacia `S4` y los recursos estáticos hacia `S5` y `S6`.
+- **`S2` y `S3` (`php:fpm` · Parte Dinámica 1 de la Web):** Disponen del servicio `PHP-FPM` encargado de ejecutar el script `extagram.php` de forma redundante para consultar las entradas en `S7` y renderizar el muro principal de la aplicación.
+- **`S4` (`php:fpm` · Parte Dinámica 2 de la Web):** Incorpora el servicio `PHP-FPM` para ejecutar exclusivamente el script `upload.php`. Procesa las publicaciones multimedia y almacena los archivos (imágenes) en un directorio compartido (`/uploads`) del servidor, replicando simultáneamente su contenido binario en `S7`.
+- **`S5` (`nginx:alpine` · Parte Estática de Imágenes):** Ejecuta un servidor NGINX dedicado a servir directamente las imágenes que han sido cargadas en el directorio `/uploads` a través de `S4` (`storage.extagram.itb`).
+- **`S6` (`nginx:alpine` · Parte Estática de Interfaz):** Ejecuta un servidor NGINX encargado de servir exclusivamente los ficheros estáticos de diseño de la aplicación (`style.css` y `preview.svg` en `static.extagram.itb`).
+- **`S7` (`mysql` · Base de Datos y Respaldo BLOB):** Contiene el motor de base de datos MySQL respaldado por el volumen `dbdata/`. Replica el contenido binario de la carpeta de ficheros (`/uploads`), de forma que si dicha carpeta o el contenedor `S5` dejan de estar disponibles, los ficheros se cargan automáticamente como *blobs* (`LONGBLOB`) desde la base de datos.
+
+#### Comparativa estructural entre el entorno de pruebas y la arquitectura definitiva:
+
+| Componente | Entorno de Pruebas (Banco de Validación) | Arquitectura Definitiva (Entorno Objetivo `S1`–`S7`) |
+| :--- | :--- | :--- |
+| **Topología de Despliegue** | Monolítica sobre un único contenedor LXC (`CT 101` · `10.10.10.10`). | Distribuida en 7 nodos independientes contenedorizados (`S1`–`S7`). |
+| **Entrada y Balanceo HTTP** | Instancia única de Nginx escuchando directamente en el puerto `80`. | Nodo frontal dedicado `S1` (`nginx:alpine`) como proxy inverso y balanceador entre `S2` y `S3`. |
+| **Procesamiento PHP** | Pool único local de `PHP 8.3-FPM` vía socket Unix. | Nodos redundantes `S2` y `S3` (`php:fpm`) para `extagram.php` + nodo dedicado `S4` (`php:fpm`) para `upload.php`. |
+| **Almacenamiento y Estáticos** | *Virtual Hosts* locales compartiendo el sistema de archivos de `CT 101`. | Nodos aislados `S5` (`nginx:alpine`) para `/uploads` y `S6` (`nginx:alpine`) para `style.css` y `preview.svg`. |
+| **Persistencia y Resiliencia** | MariaDB local con almacenamiento simultáneo en disco y `LONGBLOB`. | Nodo dedicado `S7` (`mysql` · `dbdata/`) con carga automática desde `LONGBLOB` si `/uploads` (`S5`) no está disponible. |
 
 ---
 
-## 3. Arquitectura por Fases y Requisitos de Seguridad
-
-### 3.1. Evolución del Despliegue (Entorno de Pruebas vs. Arquitectura Definitiva)
-1. **Fase 1 · Entorno de Pruebas Monolítico (`CT 101`):** Implementación inicial de Nginx, PHP 8.3-FPM y MariaDB sobre un único contenedor LXC (`10.10.10.10`) con tres *Virtual Hosts* locales (`extagram.itb`, `static.extagram.itb`, `storage.extagram.itb`) para validar la funcionalidad, el esquema `LONGBLOB` y el enrutamiento `DNAT` desde estaciones cliente.
-2. **Fase 2 · Arquitectura Distribuida y Alta Disponibilidad (`S1`–`S7`):** Migración a siete contenedores Docker especializados sobre `CT 101`:
-   - **`S1` (`nginx:alpine`):** Proxy inverso frontal y balanceador de carga entre `S2` y `S3`, además de enrutador hacia `S4`, `S5` y `S6`.
-   - **`S2` y `S3` (`php:fpm`):** Nodos redundantes de aplicación encargados de servir el muro principal (`extagram.php`).
-   - **`S4` (`php:fpm`):** Nodo dedicado a la recepción de formularios (`upload.php`), escritura en volumen compartido y replicación binaria en base de datos.
-   - **`S5` (`nginx:alpine`):** Servidor estático para `storage.extagram.itb` (imágenes subidas por el alumnado).
-   - **`S6` (`nginx:alpine`):** Servidor estático para `static.extagram.itb` (`style.css` y `preview.svg`).
-   - **`S7` (`mysql` / `mariadb`):** Nodo de base de datos (`db.extagram.itb`) con respaldo binario para continuidad de servicio.
-
-### 3.2. Matriz de Seguridad Aplicada
+## 4. Matriz de Seguridad Aplicada
 
 | Vector de Riesgo | Medida Técnica Implementada | Capa de Aplicación |
 | :--- | :--- | :--- |
