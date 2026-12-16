@@ -158,10 +158,10 @@ pct exec 101 -- mysql -e "SELECT id, post, photourl, mime_type, OCTET_LENGTH(ima
 ### 5.3. Registro Gráfico de Evidencias
 
 #### Interfaz web y renderizado de publicaciones en navegador cliente
-![Aplicación Extagram operativa en navegador](../evidencias/captura-mvp-navegador.png)
+![Aplicación Extagram operativa en navegador](../01-Proyecto/evidencias/captura-mvp-navegador.png)
 
 #### Resolución simultánea de virtual hosts (`extagram.itb`, `static` y `storage`)
-![Peticiones HTTP 200 en herramientas de desarrollo](../evidencias/captura-mvp-devtools.png)
+![Peticiones HTTP 200 en herramientas de desarrollo](../01-Proyecto/evidencias/captura-mvp-devtools.png)
 
 #### Verificación de servicios LEMP, almacenamiento en disco y persistencia `LONGBLOB`
-![Auditoría de servicios y base de datos en CT 101](../evidencias/captura-mvp-backend.png)
+![Auditoría de servicios y base de datos en CT 101](../01-Proyecto/evidencias/captura-mvp-backend.png)
